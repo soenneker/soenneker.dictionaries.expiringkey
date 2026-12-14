@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Soenneker.Dictionaries.ExpiringKey.Abstract;
@@ -34,18 +35,12 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
         {
             ThrowIfDisposed();
 
-            Timer replacement = CreateStoppedTimer(key);
-            replacement.Change(expirationTimeMilliseconds, Timeout.Infinite);
+            Timer replacement = CreateTimer(key, expirationTimeMilliseconds);
 
-            if (_keyDict.TryGetValue(key, out Timer? current))
-            {
-                _keyDict[key] = replacement;
-                current.Dispose();
-            }
-            else
-            {
-                _keyDict.TryAdd(key, replacement);
-            }
+            ref Timer? slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_keyDict, key, out _);
+            Timer? current = slot;
+            slot = replacement;
+            current?.Dispose();
         }
     }
 
@@ -58,17 +53,12 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
         {
             ThrowIfDisposed();
 
-            if (_keyDict.ContainsKey(key))
+            ref Timer? slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_keyDict, key, out bool exists);
+            if (exists)
                 return false;
 
-            Timer timer = CreateStoppedTimer(key);
-            timer.Change(expirationTimeMilliseconds, Timeout.Infinite);
-
-            if (_keyDict.TryAdd(key, timer))
-                return true;
-
-            timer.Dispose();
-            return false;
+            InitializeSlot(ref slot, key, expirationTimeMilliseconds);
+            return true;
         }
     }
 
@@ -81,13 +71,8 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
         {
             ThrowIfDisposed();
 
-            if (_keyDict.TryGetValue(key, out Timer? existing))
-                return existing;
-
-            Timer timer = CreateStoppedTimer(key);
-            timer.Change(expirationTimeMilliseconds, Timeout.Infinite);
-            _keyDict.TryAdd(key, timer);
-            return timer;
+            ref Timer? slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_keyDict, key, out _);
+            return slot ?? InitializeSlot(ref slot, key, expirationTimeMilliseconds);
         }
     }
 
@@ -135,11 +120,25 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
         }
     }
 
-    private Timer CreateStoppedTimer(string key)
+    private Timer InitializeSlot(ref Timer? slot, string key, int expirationTimeMilliseconds)
+    {
+        try
+        {
+            return slot = CreateTimer(key, expirationTimeMilliseconds);
+        }
+        catch
+        {
+            _keyDict.Remove(key);
+            throw;
+        }
+    }
+
+    private Timer CreateTimer(string key, int expirationTimeMilliseconds)
     {
         var state = new ExpirationState(this, key);
         var timer = new Timer(static value => ((ExpirationState)value!).Expire(), state, Timeout.Infinite, Timeout.Infinite);
         state.Timer = timer;
+        timer.Change(expirationTimeMilliseconds, Timeout.Infinite);
         return timer;
     }
 
