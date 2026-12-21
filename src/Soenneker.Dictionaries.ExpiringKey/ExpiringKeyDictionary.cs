@@ -169,13 +169,7 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
         internal void Expire() => _owner.Expire(_key, Timer);
     }
 
-    public void ClearSync()
-    {
-        Timer[] timers = Drain(markDisposed: false);
-
-        for (var i = 0; i < timers.Length; i++)
-            timers[i].Dispose();
-    }
+    public void ClearSync() => DrainSync(markDisposed: false);
 
     public async ValueTask Clear()
     {
@@ -185,13 +179,7 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
             await timers[i].DisposeAsync().ConfigureAwait(false);
     }
 
-    public void Dispose()
-    {
-        Timer[] timers = Drain(markDisposed: true);
-
-        for (var i = 0; i < timers.Length; i++)
-            timers[i].Dispose();
-    }
+    public void Dispose() => DrainSync(markDisposed: true);
 
     public async ValueTask DisposeAsync()
     {
@@ -199,6 +187,27 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
 
         for (var i = 0; i < timers.Length; i++)
             await timers[i].DisposeAsync().ConfigureAwait(false);
+    }
+
+    private void DrainSync(bool markDisposed)
+    {
+        lock (_lifecycleLock)
+        {
+            if (_disposed && markDisposed)
+                return;
+
+            ThrowIfDisposed();
+            _disposed = markDisposed;
+
+            // Dispose does not wait for callbacks. Async disposal must still await outside the lock.
+            if (_keyDict.Count == 0)
+                return;
+
+            foreach (Timer timer in _keyDict.Values)
+                timer.Dispose();
+
+            _keyDict.Clear();
+        }
     }
 
     private Timer[] Drain(bool markDisposed)
@@ -215,6 +224,9 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
 
             if (markDisposed)
                 _disposed = true;
+
+            if (_keyDict.Count == 0)
+                return [];
 
             Timer[] timers = _keyDict.Values.ToArray();
             _keyDict.Clear();
