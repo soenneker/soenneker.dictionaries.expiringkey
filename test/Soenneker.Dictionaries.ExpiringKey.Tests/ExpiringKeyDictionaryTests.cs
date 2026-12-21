@@ -14,6 +14,18 @@ public class ExpiringKeyDictionaryTests : HostedUnitTest
     }
 
     [Test]
+    public void Immediate_expiration_cannot_remove_a_replacement()
+    {
+        using var dictionary = new ExpiringKeyDictionary();
+        dictionary.AddOrUpdate("key", 0);
+        dictionary.AddOrUpdate("key", Timeout.Infinite);
+        dictionary.AddOrUpdate("probe", 0);
+
+        SpinWait.SpinUntil(() => !dictionary.ContainsKey("probe"), TimeSpan.FromSeconds(5)).Should().BeTrue();
+        dictionary.ContainsKey("key").Should().BeTrue();
+    }
+
+    [Test]
     public void TryAdd_ReturnsTrue_WhenKeyDoesNotExist()
     {
         var dictionary = new ExpiringKeyDictionary();

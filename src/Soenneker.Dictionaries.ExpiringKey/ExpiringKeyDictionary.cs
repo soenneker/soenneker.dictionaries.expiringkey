@@ -12,7 +12,7 @@ namespace Soenneker.Dictionaries.ExpiringKey;
 public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
 {
     private readonly Dictionary<string, Timer> _keyDict = new(StringComparer.Ordinal);
-    private readonly object _lifecycleLock = new();
+    private readonly Lock _lifecycleLock = new();
     private bool _disposed;
 
     public bool ContainsKey(string key)
@@ -136,16 +136,18 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
     private Timer CreateTimer(string key, int expirationTimeMilliseconds)
     {
         var state = new ExpirationState(this, key);
-        var timer = new Timer(static value => ((ExpirationState)value!).Expire(), state, Timeout.Infinite, Timeout.Infinite);
+        var timer = new Timer(static value => ((ExpirationState)value!).Expire(), state, expirationTimeMilliseconds, Timeout.Infinite);
         state.Timer = timer;
-        timer.Change(expirationTimeMilliseconds, Timeout.Infinite);
         return timer;
     }
 
-    private void Expire(string key, Timer timer)
+    private void Expire(string key, ExpirationState state)
     {
+        Timer timer;
         lock (_lifecycleLock)
         {
+            // A zero-delay callback may start before CreateTimer publishes the timer under this lock.
+            timer = state.Timer;
             if (_keyDict.TryGetValue(key, out Timer? current) && ReferenceEquals(current, timer))
                 _keyDict.Remove(key);
         }
@@ -166,7 +168,7 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
             _key = key;
         }
 
-        internal void Expire() => _owner.Expire(_key, Timer);
+        internal void Expire() => _owner.Expire(_key, this);
     }
 
     public void ClearSync() => DrainSync(markDisposed: false);
