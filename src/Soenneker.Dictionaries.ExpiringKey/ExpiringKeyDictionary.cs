@@ -11,7 +11,7 @@ namespace Soenneker.Dictionaries.ExpiringKey;
 /// <inheritdoc cref="IExpiringKeyDictionary" />
 public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
 {
-    private readonly Dictionary<string, Timer> _keyDict = new(StringComparer.Ordinal);
+    private Dictionary<string, Timer>? _keyDict;
     private readonly Lock _lifecycleLock = new();
     private bool _disposed;
 
@@ -22,7 +22,7 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
         lock (_lifecycleLock)
         {
             ThrowIfDisposed();
-            return _keyDict.ContainsKey(key);
+            return _keyDict?.ContainsKey(key) == true;
         }
     }
 
@@ -37,7 +37,7 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
 
             Timer replacement = CreateTimer(key, expirationTimeMilliseconds);
 
-            ref Timer? slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_keyDict, key, out _);
+            ref Timer? slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_keyDict ?? CreateDictionary(), key, out _);
             Timer? current = slot;
             slot = replacement;
             current?.Dispose();
@@ -53,7 +53,7 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
         {
             ThrowIfDisposed();
 
-            ref Timer? slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_keyDict, key, out bool exists);
+            ref Timer? slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_keyDict ?? CreateDictionary(), key, out bool exists);
             if (exists)
                 return false;
 
@@ -71,7 +71,7 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
         {
             ThrowIfDisposed();
 
-            ref Timer? slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_keyDict, key, out _);
+            ref Timer? slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_keyDict ?? CreateDictionary(), key, out _);
             return slot ?? InitializeSlot(ref slot, key, expirationTimeMilliseconds);
         }
     }
@@ -115,10 +115,11 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
         lock (_lifecycleLock)
         {
             ThrowIfDisposed();
-            _keyDict.Remove(key, out Timer? timer);
-            return timer;
+            return _keyDict is not null && _keyDict.Remove(key, out Timer? timer) ? timer : null;
         }
     }
+
+    private Dictionary<string, Timer> CreateDictionary() => _keyDict = new(StringComparer.Ordinal);
 
     private Timer InitializeSlot(ref Timer? slot, string key, int expirationTimeMilliseconds)
     {
@@ -128,7 +129,7 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
         }
         catch
         {
-            _keyDict.Remove(key);
+            _keyDict!.Remove(key);
             throw;
         }
     }
@@ -148,7 +149,7 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
         {
             // A zero-delay callback may start before CreateTimer publishes the timer under this lock.
             timer = state.Timer;
-            if (_keyDict.TryGetValue(key, out Timer? current) && ReferenceEquals(current, timer))
+            if (_keyDict is not null && _keyDict.TryGetValue(key, out Timer? current) && ReferenceEquals(current, timer))
                 _keyDict.Remove(key);
         }
 
@@ -190,11 +191,11 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
             _disposed = markDisposed;
 
             // Dispose does not wait for callbacks. Async disposal must still await outside the lock.
-            if (_keyDict.Count == 0)
+            if (_keyDict is null || _keyDict.Count == 0)
                 return;
 
-            foreach (Timer timer in _keyDict.Values)
-                timer.Dispose();
+            foreach (KeyValuePair<string, Timer> entry in _keyDict)
+                entry.Value.Dispose();
 
             _keyDict.Clear();
         }
@@ -212,15 +213,15 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
 
             _disposed = markDisposed;
 
-            count = _keyDict.Count;
-            if (count == 0)
+            if (_keyDict is null || _keyDict.Count == 0)
                 return ValueTask.CompletedTask;
 
+            count = _keyDict.Count;
             if (count == 1)
             {
-                var values = _keyDict.Values.GetEnumerator();
-                values.MoveNext();
-                single = values.Current;
+                var entries = _keyDict.GetEnumerator();
+                entries.MoveNext();
+                single = entries.Current.Value;
             }
             else
             {

@@ -14,6 +14,21 @@ public class ExpiringKeyDictionaryTests : HostedUnitTest
     }
 
     [Test]
+    public async Task Empty_reads_and_drains_allow_later_insertion()
+    {
+        await using var dictionary = new ExpiringKeyDictionary();
+        dictionary.ContainsKey("first").Should().BeFalse();
+        dictionary.RemoveSync("first").Should().BeFalse();
+        (await dictionary.Remove("first")).Should().BeFalse();
+        dictionary.ClearSync();
+        await dictionary.Clear();
+        dictionary.AddOrUpdate("first", Timeout.Infinite);
+        dictionary.ContainsKey("first").Should().BeTrue();
+        await dictionary.Clear();
+        dictionary.TryAdd("first", Timeout.Infinite).Should().BeTrue();
+    }
+
+    [Test]
     [Arguments(1)]
     [Arguments(67)]
     public async Task Async_clear_detaches_timers_before_reuse(int size)
