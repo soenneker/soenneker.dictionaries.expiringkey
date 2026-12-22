@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -173,23 +173,11 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
 
     public void ClearSync() => DrainSync(markDisposed: false);
 
-    public async ValueTask Clear()
-    {
-        Timer[] timers = Drain(markDisposed: false);
-
-        for (var i = 0; i < timers.Length; i++)
-            await timers[i].DisposeAsync().ConfigureAwait(false);
-    }
+    public ValueTask Clear() => DrainAsync(markDisposed: false);
 
     public void Dispose() => DrainSync(markDisposed: true);
 
-    public async ValueTask DisposeAsync()
-    {
-        Timer[] timers = Drain(markDisposed: true);
-
-        for (var i = 0; i < timers.Length; i++)
-            await timers[i].DisposeAsync().ConfigureAwait(false);
-    }
+    public ValueTask DisposeAsync() => DrainAsync(markDisposed: true);
 
     private void DrainSync(bool markDisposed)
     {
@@ -212,27 +200,51 @@ public sealed class ExpiringKeyDictionary : IExpiringKeyDictionary
         }
     }
 
-    private Timer[] Drain(bool markDisposed)
+    private ValueTask DrainAsync(bool markDisposed)
     {
+        Timer[]? timers = null;
+        Timer? single = null;
+        int count;
         lock (_lifecycleLock)
         {
             if (_disposed)
+                return markDisposed ? ValueTask.CompletedTask : ValueTask.FromException(new ObjectDisposedException(nameof(ExpiringKeyDictionary)));
+
+            _disposed = markDisposed;
+
+            count = _keyDict.Count;
+            if (count == 0)
+                return ValueTask.CompletedTask;
+
+            if (count == 1)
             {
-                if (!markDisposed)
-                    ThrowIfDisposed();
-
-                return Array.Empty<Timer>();
+                var values = _keyDict.Values.GetEnumerator();
+                values.MoveNext();
+                single = values.Current;
             }
-
-            if (markDisposed)
-                _disposed = true;
-
-            if (_keyDict.Count == 0)
-                return [];
-
-            Timer[] timers = _keyDict.Values.ToArray();
+            else
+            {
+                timers = ArrayPool<Timer>.Shared.Rent(count);
+                _keyDict.Values.CopyTo(timers, 0);
+            }
             _keyDict.Clear();
-            return timers;
+        }
+
+        return timers is null ? single!.DisposeAsync() : DisposeTimers(timers, count);
+    }
+
+    private static async ValueTask DisposeTimers(Timer[] timers, int count)
+    {
+        // Callbacks can take the lifecycle lock. Keep the detached snapshot until
+        // every disposal has completed and clear references before returning it.
+        try
+        {
+            for (int i = 0; i < count; i++)
+                await timers[i].DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            ArrayPool<Timer>.Shared.Return(timers, clearArray: true);
         }
     }
 

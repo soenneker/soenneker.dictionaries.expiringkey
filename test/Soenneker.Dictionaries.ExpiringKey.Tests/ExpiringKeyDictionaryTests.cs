@@ -14,6 +14,26 @@ public class ExpiringKeyDictionaryTests : HostedUnitTest
     }
 
     [Test]
+    [Arguments(1)]
+    [Arguments(67)]
+    public async Task Async_clear_detaches_timers_before_reuse(int size)
+    {
+        await using var dictionary = new ExpiringKeyDictionary();
+        var timers = new Timer[size];
+        for (int i = 0; i < size; i++)
+            timers[i] = dictionary.GetOrAdd(i.ToString(), Timeout.Infinite);
+
+        ValueTask clearing = dictionary.Clear();
+        dictionary.TryAdd("0", Timeout.Infinite).Should().BeTrue();
+        await clearing;
+
+        foreach (Timer timer in timers)
+            timer.Change(Timeout.Infinite, Timeout.Infinite).Should().BeFalse();
+
+        dictionary.ContainsKey("0").Should().BeTrue();
+    }
+
+    [Test]
     public void Immediate_expiration_cannot_remove_a_replacement()
     {
         using var dictionary = new ExpiringKeyDictionary();
